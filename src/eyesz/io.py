@@ -16,6 +16,7 @@ has hidden labels (the authors score it by e-mail), so it is not used here.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -23,11 +24,17 @@ import pandas as pd
 SCREEN_W = 1024
 SCREEN_H = 768
 REQUIRED_COLUMNS = ["IMAGE", "FIX_INDEX", "FIX_DURATION", "FIX_X", "FIX_Y"]
+NUMERIC_COLUMNS = ["FIX_INDEX", "FIX_DURATION", "FIX_X", "FIX_Y"]
 
 
 def label_from_subject_id(subject_id: str | int) -> int:
     """Return 1 for schizophrenia (id >= 200) and 0 for healthy control (id < 200)."""
-    return int(int(subject_id) >= 200)
+    try:
+        return int(int(subject_id) >= 200)
+    except ValueError:
+        raise ValueError(
+            f"Subject id {subject_id!r} is not a number, so its group is unknown"
+        ) from None
 
 
 def find_fixation_files(dataset_dir: str | Path, split: str = "Train_Valid") -> list[Path]:
@@ -35,18 +42,44 @@ def find_fixation_files(dataset_dir: str | Path, split: str = "Train_Valid") -> 
     folder = Path(dataset_dir) / split / "Fixations"
     if not folder.is_dir():
         raise FileNotFoundError(f"No fixation folder at {folder}")
-    files = [p for p in folder.iterdir() if p.suffix.lower() in {".xlsx", ".xls", ".csv"}]
+    files = [
+        p
+        for p in folder.iterdir()
+        if p.suffix.lower() in {".xlsx", ".xls", ".csv"}
+        and not p.name.startswith("~$")  # temporary file Excel makes while a file is open
+    ]
+    if not files:
+        raise FileNotFoundError(f"No .xlsx, .xls or .csv files in {folder}")
     return sorted(files, key=lambda p: int(p.stem) if p.stem.isdigit() else p.stem)
 
 
 def read_subject_file(path: str | Path) -> pd.DataFrame:
-    """Read one subject's fixations and keep only the columns we need."""
+    """Read one subject's fixations and keep only the columns we need.
+
+    Raises ``FileNotFoundError`` if the file does not exist and ``ValueError`` if it
+    cannot be read, lacks a required column or has no rows. Cells that should be
+    numbers but are not become missing values, with a warning; ``clean_fixations``
+    then drops those rows.
+    """
     path = Path(path)
-    df = pd.read_csv(path) if path.suffix.lower() == ".csv" else pd.read_excel(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"No such file: {path}")
+    try:
+        df = pd.read_csv(path) if path.suffix.lower() == ".csv" else pd.read_excel(path)
+    except Exception as err:
+        raise ValueError(f"{path.name}: could not read the file ({err})") from err
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing:
         raise ValueError(f"{path.name}: missing columns {missing}")
+    if df.empty:
+        raise ValueError(f"{path.name}: the file has no fixations")
     df = df[REQUIRED_COLUMNS].copy()
+    for col in NUMERIC_COLUMNS:
+        numbers = pd.to_numeric(df[col], errors="coerce")
+        n_bad = int((numbers.isna() & df[col].notna()).sum())
+        if n_bad:
+            warnings.warn(f"{path.name}: {n_bad} non-numeric value(s) in {col}", stacklevel=2)
+        df[col] = numbers
     df.insert(0, "subject", path.stem)
     return df
 
@@ -82,12 +115,15 @@ def clean_fixations(
     """Drop fixations that fall off the screen (as the dataset authors do) and,
     optionally, very short fixations.
 
-    Returns a new table sorted by subject, image and fixation index.
+    Returns a new table sorted by subject, image and fixation index. Raises
+    ``ValueError`` if no fixation is left.
     """
     on_screen = (
         data["FIX_X"].between(0, screen_w, inclusive="left")
         & data["FIX_Y"].between(0, screen_h, inclusive="left")
     )
     keep = on_screen & data["FIX_DURATION"].notna() & (data["FIX_DURATION"] >= min_duration_ms)
+    if not keep.any():
+        raise ValueError("No valid fixations left after cleaning; check the input values")
     out = data.loc[keep].copy()
     return out.sort_values(["subject", "IMAGE", "FIX_INDEX"]).reset_index(drop=True)
