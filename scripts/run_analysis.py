@@ -140,6 +140,6 @@ def main(data_dir: Path, n_perm: int) -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, required=True, help="folder that holds Train_Valid/")
-    ap.add_argument("--n-perm", type=int, default=500)
+    ap.add_argument("--n-perm", type=int, default=1000)
     a = ap.parse_args()
     main(a.data, a.n_perm)
